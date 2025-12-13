@@ -52,14 +52,12 @@ import (
 	"github.com/emer/emergent/v2/netview"
 	"github.com/emer/emergent/v2/params"
 	"github.com/emer/emergent/v2/paths"
-	"github.com/emer/etensor/tensor"
 	"github.com/emer/etensor/tensor/stats/clust"
 	"github.com/emer/etensor/tensor/table"
 	"github.com/emer/leabra/v2/leabra"
-	"golang.org/x/exp/rand"
 )
 
-//go:embed emojis.tsv emojis_new_identity.tsv
+//go:embed emoji_data.tsv emoji_new_identity_data.tsv
 var content embed.FS
 
 //go:embed *.png README.md
@@ -93,17 +91,29 @@ var ParamSets = params.Sets{
 				"Layer.Act.Clamp.Hard": "false",
 				"Layer.Act.Clamp.Gain": "0.2",
 			}},
-		{Sel: "#Identity", Desc: "specific inhbition",
-			Params: params.Params{
-				"Layer.Inhib.Layer.Gi": "3.6",
-			}},
-		{Sel: "#Gender", Desc: "specific inhbition",
-			Params: params.Params{
-				"Layer.Inhib.Layer.Gi": "1.6",
-			}},
+		// {Sel: "#Identity", Desc: "specific inhbition",
+		// 	Params: params.Params{
+		// 		"Layer.Inhib.Layer.Gi": "3.6",
+		// 	}},
+		// {Sel: "#Gender", Desc: "specific inhbition",
+		// 	Params: params.Params{
+		// 		"Layer.Inhib.Layer.Gi": "1.6",
+		// 	}},
 		{Sel: "#Emotion", Desc: "specific inhbition",
 			Params: params.Params{
 				"Layer.Inhib.Layer.Gi": "1.3",
+			}},
+	},
+	"Train": {
+		{Sel: "Path", Desc: "enable learning during training",
+			Params: params.Params{
+				"Path.Learn.Learn": "true",
+			}},
+	},
+	"Test": {
+		{Sel: "Path", Desc: "disable learning during testing",
+			Params: params.Params{
+				"Path.Learn.Learn": "false",
 			}},
 	},
 }
@@ -130,11 +140,12 @@ type Sim struct {
 	// Contains all the logs and information about the logs.'
 	Logs elog.Logs `display:"+"`
 
+	// I am commenting out the original patterns to use the new training and test patterns instead.
 	// the patterns to use
-	Patterns *table.Table `new-window:"+" display:"no-inline"`
+	// Patterns *table.Table `new-window:"+" display:"no-inline"`
 
 	// the partial patterns to use
-	PartialPatterns *table.Table `new-window:"+" display:"no-inline"`
+	// PartialPatterns *table.Table `new-window:"+" display:"no-inline"`
 
 	// creating training patterns (new addition)
 	TrainPatterns *table.Table `new-window:"+" display:"no-inline"`
@@ -161,11 +172,11 @@ type Sim struct {
 // New creates new blank elements and initializes defaults
 func (ss *Sim) New() {
 	ss.Defaults()
-	ss.Net = leabra.NewNetwork("Faces")
+	ss.Net = leabra.NewNetwork("Emojis")
 	ss.Params.Config(ParamSets, "", "", ss.Net)
 	ss.Stats.Init()
-	ss.Patterns = &table.Table{}
-	ss.PartialPatterns = &table.Table{}
+	// ss.Patterns = &table.Table{}
+	// ss.PartialPatterns = &table.Table{}
 	// initializing training and test patterns
 	ss.TrainPatterns = &table.Table{}
 	ss.TestPatterns = &table.Table{}
@@ -192,40 +203,35 @@ func (ss *Sim) ConfigAll() {
 
 func (ss *Sim) ConfigEnv() {
 	// Can be called multiple times -- don't re-create
-	var trn *env.FixedTable
-	if len(ss.Envs) == 0 {
-		trn = &env.FixedTable{}
+	trn := ss.Envs.ByMode(etime.Train)
+	var trnFT *env.FixedTable
+	if trn != nil {
+		trnFT = trn.(*env.FixedTable)
 	} else {
-		if ev := ss.Envs.ByMode(etime.Train); ev != nil {
-			trn = ev.(*env.FixedTable)
-		} else {
-			trn = &env.FixedTable{}
-		}
+		trnFT = &env.FixedTable{}
+		trnFT.Name = etime.Train.String()
+		ss.Envs.Add(trnFT)
 	}
 
 	// setting up training environment
-	trn.Name = etime.Train.String()
-	trn.Config(table.NewIndexView(ss.TrainPatterns))
-	trn.Sequential = false
-	trn.Init(0)
+	trnFT.Config(table.NewIndexView(ss.TrainPatterns))
+	trnFT.Sequential = false
+	trnFT.Init(0)
 
-	ss.Envs.Add(trn)
-
-	var tst *env.FixedTable
-	if ev := ss.Envs.ByMode(etime.Test); ev != nil {
-		tst = ev.(*env.FixedTable)
+	tst := ss.Envs.ByMode(etime.Test)
+	var tstFT *env.FixedTable
+	if tst != nil {
+		tstFT = tst.(*env.FixedTable)
 	} else {
-		tst = &env.FixedTable{}
+		tstFT = &env.FixedTable{}
+		tstFT.Name = etime.Test.String()
+		ss.Envs.Add(tstFT)
 	}
 
 	// setting up testing environment
-	tst.Name = etime.Test.String()
-	tst.Config(table.NewIndexView(ss.Patterns))
-	tst.Sequential = true
-	tst.Init(0)
-
-	// note: names must be in place when adding
-	ss.Envs.Add(tst)
+	tstFT.Config(table.NewIndexView(ss.TestPatterns))
+	tstFT.Sequential = true
+	tstFT.Init(0)
 }
 
 func (ss *Sim) ConfigNet(net *leabra.Network) {
@@ -291,16 +297,16 @@ func (ss *Sim) SetInput(topDown bool) { //types:add
 }
 
 // SetPatterns selects which patterns to present: full or partial faces
-func (ss *Sim) SetPatterns(partial bool) { //types:add
-	ev := ss.Envs.ByMode(etime.Test).(*env.FixedTable)
-	if partial {
-		ev.Table = table.NewIndexView(ss.PartialPatterns)
-		ev.Init(0)
-	} else {
-		ev.Table = table.NewIndexView(ss.Patterns)
-		ev.Init(0)
-	}
-}
+// func (ss *Sim) SetPatterns(partial bool) { //types:add
+// 	ev := ss.Envs.ByMode(etime.Test).(*env.FixedTable)
+// 	if partial {
+// 		ev.Table = table.NewIndexView(ss.PartialPatterns)
+// 		ev.Init(0)
+// 	} else {
+// 		ev.Table = table.NewIndexView(ss.Patterns)
+// 		ev.Init(0)
+// 	}
+// }
 
 ////////////////////////////////////////////////////////////////////////////////
 // 	    Init, utils
@@ -327,30 +333,43 @@ func (ss *Sim) InitRandSeed(run int) {
 func (ss *Sim) ConfigLoops() {
 	ls := looper.NewStacks()
 
-	trnenv = ss.Envs.ByMode(etime.Train).(*env.FixedTable)
-	ntrn := trnenv.Table.Len()
+	trnEnv := ss.Envs.ByMode(etime.Train).(*env.FixedTable)
+	ntrn := trnEnv.Table.Len()
 
-	tstenv = ss.Envs.ByMode(etime.Test).(*env.FixedTable)
-	ntst := tstenv.Table.Len()
+	tstEnv := ss.Envs.ByMode(etime.Test).(*env.FixedTable)
+	ntst := tstEnv.Table.Len()
 
 	ls.AddStack(etime.Train).
-		AddTime(etime.Run, 1).
-		AddTime(etime.Epoch, 50)
-	// starting with 50 epochs for training to allow the network to learn the new emoji dataset
-	AddTime(etime.Trial, ntrn).
+		AddTime(etime.Epoch, 50).
+		AddTime(etime.Trial, ntrn).
 		AddTime(etime.Cycle, 20)
+
+	// starting with 50 epochs for training to allow the network to learn the new emoji dataset.
 
 	ls.AddStack(etime.Test).
 		AddTime(etime.Epoch, 1).
-		AddTime(etime.Trial, ntrls).
+		AddTime(etime.Trial, ntst).
 		AddTime(etime.Cycle, 20)
 
 	leabra.LooperStdPhases(ls, &ss.Context, ss.Net, 15, 19)
 	leabra.LooperSimCycleAndLearn(ls, ss.Net, &ss.Context, &ss.ViewUpdate) // std algo code
-	ls.Stacks[etime.Train].OnInit.Add("Init", func() { ss.Init() })
-	ls.Stacks[etime.Test].OnInit.Add("Init", func() { ss.Init() })
 
-	for m, _ := range ls.Stacks {
+	ls.Stacks[etime.Train].OnInit.Add("Init", func() { ss.Init() })
+	// Since I want to train the network, I am only initializing on the training stack.
+	// ls.Stacks[etime.Test].OnInit.Add("Init", func() { ss.Init() })
+	ls.Stacks[etime.Train].Loops[etime.Epoch].OnStart.Add("TrainLearnOn", func() {
+		if err := ss.Params.SetAllSheet("Train"); err != nil {
+			errors.Log(err)
+		}
+	}) // I want learning to be off during testing
+
+	ls.Stacks[etime.Test].Loops[etime.Epoch].OnStart.Add("TestLearnOff", func() {
+		if err := ss.Params.SetAllSheet("Test"); err != nil {
+			errors.Log(err)
+		}
+	}) // I want learning to be on during training
+
+	for m := range ls.Stacks {
 		stack := ls.Stacks[m]
 		stack.Loops[etime.Trial].OnStart.Add("ApplyInputs", func() {
 			ss.ApplyInputs()
@@ -363,8 +382,6 @@ func (ss *Sim) ConfigLoops() {
 	ls.AddOnEndToAll("Log", func(mode, time enums.Enum) {
 		ss.Log(mode.(etime.Modes), time.(etime.Times))
 	})
-	leabra.LooperResetLogBelow(ls, &ss.Logs)
-
 	////////////////////////////////////////////
 	// GUI
 
@@ -405,7 +422,7 @@ func (ss *Sim) NewRun() {
 	ss.Envs.ByMode(etime.Train).Init(0)
 	ss.Envs.ByMode(etime.Test).Init(0)
 	ctx.Reset()
-	ctx.Mode = etime.Test
+	ctx.Mode = etime.Train
 	ss.InitWeights(ss.Net)
 	ss.InitStats()
 	ss.StatCounters()
@@ -419,22 +436,24 @@ func (ss *Sim) OpenPatterns() {
 	tr := ss.TrainPatterns
 	tr.SetMetaData("name", "EmojisTrain")
 	tr.SetMetaData("desc", "Emoji training patterns")
-	errors.Log(tr.OpenFS(content, "emojis.tsv", table.Tab))
+	errors.Log(tr.OpenFS(content, "emoji_data.tsv", table.Tab))
 
 	ts := ss.TestPatterns
 	ts.SetMetaData("name", "EmojisTest")
 	ts.SetMetaData("desc", "Emoji test patterns")
-	errors.Log(ts.OpenFS(content, "emojis_new_identity.tsv", table.Tab))
+	errors.Log(ts.OpenFS(content, "emoji_new_identity_data.tsv", table.Tab))
+
+	// I am replacing the orginal faces pattern with the new emoji dataset.
 
 	// dt := ss.Patterns
 	// dt.SetMetaData("name", "Faces")
 	// dt.SetMetaData("desc", "Face testing patterns")
 	// errors.Log(dt.OpenFS(content, "faces.tsv", table.Tab))
 
-	dt = ss.PartialPatterns
-	dt.SetMetaData("name", "FacesPartial")
-	dt.SetMetaData("desc", "Patrial face testing patterns")
-	errors.Log(dt.OpenFS(content, "partial_faces.tsv", table.Tab))
+	// dt = ss.PartialPatterns
+	// dt.SetMetaData("name", "FacesPartial")
+	// dt.SetMetaData("desc", "Patrial face testing patterns")
+	// errors.Log(dt.OpenFS(content, "partial_faces.tsv", table.Tab))
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -481,11 +500,14 @@ func (ss *Sim) ConfigLogs() {
 	ss.Logs.AddStatStringItem(etime.Train, etime.Trial, "TrialName")
 	ss.Logs.AddStatStringItem(etime.Test, etime.Trial, "TrialName")
 
+	ss.Logs.AddLayerTensorItems(ss.Net, "Act", etime.Train, etime.Trial, "InputLayer", "CompareLayer")
 	ss.Logs.AddLayerTensorItems(ss.Net, "Act", etime.Test, etime.Trial, "InputLayer", "CompareLayer")
 
 	ss.Logs.CreateTables()
 	ss.Logs.SetContext(&ss.Stats, ss.Net)
+	ss.Logs.NoPlot(etime.Train, etime.Cycle)
 	ss.Logs.NoPlot(etime.Test, etime.Cycle)
+
 	ss.Logs.PlotItems("Emotion_Act") // emotion layer activations
 }
 
@@ -514,8 +536,8 @@ func (ss *Sim) Log(mode etime.Modes, time etime.Times) {
 
 // ClusterPlots computes all the cluster plots from the faces input data.
 func (ss *Sim) ClusterPlots() {
-	ptix := table.NewIndexView(ss.Patterns)
-	estats.ClusterPlot(ss.GUI.PlotByName("ClustFaces"), ptix, "Input", "Name", clust.MinDist)
+	ptix := table.NewIndexView(ss.TrainPatterns)
+	estats.ClusterPlot(ss.GUI.PlotByName("ClustEmojis"), ptix, "Input", "Name", clust.MinDist)
 	estats.ClusterPlot(ss.GUI.PlotByName("ClustEmote"), ptix, "Emotion", "Name", clust.MinDist)
 	// estats.ClusterPlot(ss.GUI.PlotByName("ClustGend"), ptix, "Gender", "Name", clust.MinDist)
 	// estats.ClusterPlot(ss.GUI.PlotByName("ClustIdent"), ptix, "Identity", "Name", clust.MinDist)
@@ -601,7 +623,7 @@ func (ss *Sim) ClusterPlots() {
 // 		GUI
 
 func (ss *Sim) ConfigNetView(nv *netview.NetView) {
-	labs := []string{"happy sad angry surprised neutral"}
+	labs := []string{"happy", "sad", "angry", "surprised", "neutral"}
 	nv.ConfigLabels(labs)
 
 	emot := nv.LayerByName("Emotion")
@@ -618,8 +640,9 @@ func (ss *Sim) ConfigNetView(nv *netview.NetView) {
 
 // ConfigGUI configures the Cogent Core GUI interface for this simulation.
 func (ss *Sim) ConfigGUI() {
-	title := "Faces"
-	ss.GUI.MakeBody(ss, "faces", title, `This project explores how sensory inputs (in this case simple cartoon faces) can be categorized in multiple different ways, to extract the relevant information and collapse across the irrelevant. It allows you to explore both bottom-up processing from face image to categories, and top-down processing from category values to face images (imagery), including the ability to dynamically iterate both bottom-up and top-down to cleanup partial inputs (partially occluded face images). See <a href="https://github.com/compcogneuro/sims/blob/main/ch3/faces/README.md">README.md on GitHub</a>.</p>`, readme)
+	// Emojis project description
+	title := "Emojis"
+	ss.GUI.MakeBody(ss, "emojis", title, `This project is based on how the emergent faces model explores how sensory inputs can be categorized in multiple different ways, to extract the relevant information and collapse across the irrelevant. It allows you to explore both bottom-up processing from face image to categories, and top-down processing from category values to face images (imagery). This iteration, "emojis", builds upon the "faces" model with a specific focus on recognizing a broader range of emotions. Furthermore, this model will actually train based on a given set of raw data inputs, rather than simulate based on fixed weights. This project also tests the model's ability to generalize across another type of emoji (in this case, a square face emoji with eyebrows instead of the original circle face emoji).  See <a href="https://github.com/yumeishi-alt/faces-emojis/blob/main/README.md">README.md on GitHub</a>.</p>`, readme)
 	ss.GUI.CycleUpdateInterval = 10
 
 	nv := ss.GUI.AddNetView("Network")
@@ -633,7 +656,7 @@ func (ss *Sim) ConfigGUI() {
 
 	ss.GUI.AddPlots(title, &ss.Logs)
 
-	ss.GUI.AddMiscPlotTab("ClustFaces")
+	ss.GUI.AddMiscPlotTab("ClustEmojis")
 	ss.GUI.AddMiscPlotTab("ClustEmote")
 	// ss.GUI.AddMiscPlotTab("ClustGend")
 	// ss.GUI.AddMiscPlotTab("ClustIdent")
@@ -656,14 +679,16 @@ func (ss *Sim) MakeToolbar(p *tree.Plan) {
 			core.CallFunc(ss.GUI.Body, ss.SetInput)
 		},
 	})
-	ss.GUI.AddToolbarItem(p, egui.ToolbarItem{Label: "Set Patterns",
-		Icon:    icons.Image,
-		Tooltip: "set which set of patterns to present: full or partial faces",
-		Active:  egui.ActiveAlways,
-		Func: func() {
-			core.CallFunc(ss.GUI.Body, ss.SetPatterns)
-		},
-	})
+
+	// We will not need to set patterns since we are using the new emoji dataset.
+	// ss.GUI.AddToolbarItem(p, egui.ToolbarItem{Label: "Set Patterns",
+	// 	Icon:    icons.Image,
+	// 	Tooltip: "set which set of patterns to present: full or partial faces",
+	// 	Active:  egui.ActiveAlways,
+	// 	Func: func() {
+	// 		core.CallFunc(ss.GUI.Body, ss.SetPatterns)
+	// 	},
+	// })
 	ss.GUI.AddToolbarItem(p, egui.ToolbarItem{Label: "Cluster Plot",
 		Icon:    icons.Image,
 		Tooltip: "tests all the patterns and generates cluster plots and projections onto different dimensions",
@@ -678,7 +703,7 @@ func (ss *Sim) MakeToolbar(p *tree.Plan) {
 		Tooltip: "Opens your browser on the README file that contains instructions for how to run this model.",
 		Active:  egui.ActiveAlways,
 		Func: func() {
-			core.TheApp.OpenURL("https://github.com/compcogneuro/sims/blob/main/ch3/faces/README.md")
+			core.TheApp.OpenURL("https://github.com/yumeishi-alt/faces-emojis/blob/main/README.md")
 		},
 	})
 }
